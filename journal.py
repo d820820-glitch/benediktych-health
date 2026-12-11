@@ -14,12 +14,13 @@ import time
 from datetime import date, datetime, timezone
 from urllib.parse import quote, urlencode, urlsplit
 from nutrition import clock, next_meal, validate_plan
+from personalization import memory, personalize_plan, validate_preference
 
 
 HOME = Path(__file__).resolve().parent / ".benediktych"
 REMOTE_FILE = "personal/diary.json"
 ID = re.compile(r"[A-Za-z0-9_-]{6,90}\Z")
-KINDS = {"meal", "nutrition", "lab", "measure", "course", "intake", "symptom", "evidence", "profile"}
+KINDS = {"meal", "nutrition", "lab", "measure", "course", "intake", "symptom", "evidence", "profile", "preference"}
 TRUSTED = ("cr.minzdrav.gov.ru", "grls.rosminzdrav.ru", "grls.minzdrav.gov.ru",
            "nice.org.uk", "who.int", "dailymed.nlm.nih.gov", "medlineplus.gov",
            "fda.gov", "ema.europa.eu", "cochranelibrary.com", "fdc.nal.usda.gov",
@@ -105,9 +106,18 @@ def validate(entry):
             raise ValueError("Уточните, съедено блюдо или только рассматривается.")
         if data.get("time"):
             clock(data["time"])
+        if "food_tags" in data and (not isinstance(data["food_tags"],list) or
+                not all(isinstance(v,str) and v.strip() for v in data["food_tags"])):
+            raise ValueError("Укажите названия съеденных продуктов списком.")
+        if "routine" in data and type(data["routine"]) is not bool:
+            raise ValueError("Укажите true или false для признака обычного дня.")
         lo, hi = data.get("kcal_min"), data.get("kcal_max")
         if not number(lo) or not number(hi) or not 0 <= lo <= hi:
             raise ValueError("Нужен диапазон килокалорий для съеденной порции.")
+    elif kind=="preference":
+        validate_preference(data)
+        if data.get("until") and day(data["until"])<day(entry["date"]):
+            raise ValueError("Дата окончания пожелания раньше его начала.")
     elif kind=="nutrition":
         validate_plan(data)
     elif kind in ("lab","measure"):
@@ -282,6 +292,7 @@ def main():
     actions.add_parser("add",help="JSON-запись или массив из stdin")
     actions.add_parser("status")
     actions.add_parser("review").add_argument("date")
+    actions.add_parser("memory",help="Пожелания владельца и наблюдения по дневнику").add_argument("date")
     actions.add_parser("list").add_argument("--kind",choices=sorted(KINDS))
     actions.add_parser("day").add_argument("date")
     nxt = actions.add_parser("next")
@@ -327,7 +338,11 @@ def main():
             result = overview(book,args.date)
         elif args.action=="next":
             day(args.date)
-            result = next_meal(active(book),args.date,args.time,args.complete)
+            rows = active(book)
+            result = personalize_plan(next_meal(rows,args.date,args.time,args.complete),memory(rows,args.date,args.time))
+        elif args.action=="memory":
+            day(args.date)
+            result = memory(active(book),args.date)
         elif args.action=="review":
             as_of = day(args.date)
             result = [e for e in active(book) if e["kind"]=="evidence"
